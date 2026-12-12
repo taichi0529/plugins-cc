@@ -1,6 +1,6 @@
 ---
 name: run-epic
-description: EPIC issue 番号を渡すと、その Sub-issues を GitHub API で取得し、未クローズの子 issue を子エージェント (workflow-cc:implementer = 既定 opus / effort medium, isolation=worktree) に委譲して実装するオーケストレーター skill (リポジトリ非依存)。既定は直列。parallel=N 指定時は依存宣言 (depends on / Target scope) の機械解析で独立と判定できた子だけを wave 並列する。各子は implement-issue のアルゴリズムを内部ループで完走させ、ローカルゲート通過 → PR 作成まで担い、親に構造化結果を返す。自動 merge はしない (merge は人間)。「EPIC #252 を回して」「run epic 252」「EPIC の sub-issue を全部実装」などのリクエスト時に使用。引数は EPIC 番号 + 任意の parallel= / model= / review-model= / grok-model= 指定 (例 252 parallel=2 model=sonnet review-model=opus)。
+description: EPIC issue 番号を渡すと、その Sub-issues を GitHub API で取得し、未クローズの子 issue を子エージェント (workflow-cc:implementer = 既定 opus / effort medium, isolation=worktree) に委譲して実装するオーケストレーター skill (リポジトリ非依存)。既定は直列。parallel=N 指定時は依存宣言 (depends on / Target scope) の機械解析で独立と判定できた子だけを wave 並列する。各子は implement-issue のアルゴリズムを内部ループで完走させ、ローカルゲート通過 → PR 作成まで担い、親に構造化結果を返す。子が返した学び (CLAUDE.md / ADR 候補) は親が集約して EPIC ごとに docs PR 1 本にまとめる。自動 merge はしない (merge は人間)。「EPIC #252 を回して」「run epic 252」「EPIC の sub-issue を全部実装」などのリクエスト時に使用。引数は EPIC 番号 + 任意の parallel= / model= / review-model= / grok-model= 指定 (例 252 parallel=2 model=sonnet review-model=opus)。
 ---
 
 # Run-Epic Skill (EPIC Sub-issue オーケストレーション・汎用)
@@ -125,7 +125,8 @@ for issue in ready_set (API 順):
 
 - [ ] EPIC `#$ARGUMENTS` の **ready-set に入った** OPEN な Sub-issues すべてについて PR が作成済み (`gh pr list` で確認)。依存 merge 待ちで持ち越した子は「未処理 + 理由」として最終報告に列挙済み
 - [ ] 各子 issue の PR が OPEN かつローカルゲート pass 済み
-- [ ] EPIC issue にサマリコメント (作成 PR 一覧 / merge 待ち) を投稿済み
+- [ ] 子が返した `learnings` があれば Step 2a で集約し、承認された分を EPIC ごとに 1 本の docs PR にまとめた (候補 0 件・全件却下ならその旨を報告。docs PR を作らない)
+- [ ] EPIC issue にサマリコメント (作成 PR 一覧 / merge 待ち / docs PR) を投稿済み
 - [ ] ユーザーへ最終報告 (実装 issue 数 / 全 PR URL リスト / 想定外メモ / merge 待ち PR 一覧) を提示済み
 
 ## 動作モデル
@@ -189,6 +190,7 @@ review 0 件はタスクの途中です。親への return は、Phase B で次�
 ## 禁止事項
 
 - **PROGRESS.md に触れない** (作成も更新もしない。進捗集約は親の仕事)
+- **CLAUDE.md / ADR を編集しない** (implement-issue Step 5.5 の「run-epic 経由」分岐に従い、昇格候補は Phase C の `learnings` で返す。親が EPIC 単位の docs PR にまとめる)
 - /implement-issue や他のワークフロー系 slash command を呼ばない (アルゴリズム本体を自分のコンテキストで実行する。二重 spawn 回避)。ただし implement-issue の手順が指示する skill 呼び出し (Step 3.5 の /simplify、Step 3.6 の /security-review、Step 5 の review skill 群) は可
 - merge / issue close をしない
 - push / PR 作成が permission で拒否された場合は迂回せず、implement-issue SKILL.md の該当分岐に従って failure を返す
@@ -234,6 +236,7 @@ review 0 件はタスクの途中です。親への return は、Phase B で次�
    - レビュアーごとの指摘件数と採否 (却下した advisory は 1 行で要約)
    - レビュー系のモデル・effort の解決値と実際の適用状況 (既定が利用不可で継承に落ちた / effort 未適用の経路や Skill 経路に落ちたロールがあれば明記)。grok のモデル (既定から CLI 既定へ落ちた等があれば明記)
    - 想定外があれば 1-2 行
+   - learnings: implement-issue Step 5.5 の昇格候補 (target: claude-md | adr / path / content / reason。implement-issue SKILL.md の「戻り値の形式」と同じ形)。無ければ空配列
 
 Phase B のゲート失敗 / max_attempts 到達 / その他停止すべき問題 (permission 拒否等) に遭遇したら、親に "failure: <理由>" で返してください。Phase A 中のゲート失敗は implement-issue の内部ループ (Step 3 での修正) で扱い、それ以外のリトライや回避策は子側で行わず親が判断します。
 
@@ -270,6 +273,7 @@ Phase B のゲート失敗 / max_attempts 到達 / その他停止すべき問�
   - EPIC / 子 issue の状態は変更しない (該当 Sub-issue は OPEN のまま残す)
   - **同一バッチで既に return している他の子の検証・記録 (1b〜1c) は完了させる** (並列時に他の子の成果を放置しない)。その後、**新しいバッチ / wave は開始せず**停止する (`parallel=1` ではそのまま即停止)
   - ユーザーに「EPIC #$ARGUMENTS を Sub-issue #<N> で停止: <検証結果 + 失敗理由>」+ PR URL (あれば) + 試行回数 + 想定外メモ + バッチ内他子の結果 を報告
+  - それまでに集めた `learnings` があれば**候補のまま報告に列挙する** (停止時は docs PR を作らない。次回の再実行で検証 OK になった子からは改めて候補が返る)
   - スキルを終了
 
 #### 1c. 進捗の記録
@@ -281,6 +285,7 @@ Phase B のゲート失敗 / max_attempts 到達 / その他停止すべき問�
 - EPIC 本文にチェックボックス形式の子リストがあっても、この時点では **`- [x]` にしない**。PR は未 merge であり、チェックすると未完了の作業が完了扱いに見える (PR が reject / 放置された場合、EPIC が偽の完了状態のまま残る)。チェックが付くのは PR merge → 子 issue close の後で、本スキルの担当外。PR 作成済みであることは前項の issue コメントと Step 2 のサマリで表現する
 - リポジトリルートに PROGRESS.md があれば「現在地」を上書きし「ログ」に子の結果 1 エントリを追記 (「PROGRESS.md との連携」参照)
 - **Sub-issue を close しない** (PR が merge されていないため)。merge 時に PR 本文の `Closes #<N>` で自動 close され、EPIC 進捗バーが進む
+- 子が返した `learnings` を、出所の子 issue 番号 / PR 番号と一緒に親のセッション内リストへ積む (Step 2a で使う。ファイルには書かない)
 
 #### 1d. 親の git 状態をリセット (バッチごと)
 
@@ -302,7 +307,36 @@ Step 1 へ戻り、次のバッチを処理する (`parallel=1` なら次の 1 �
 
 ### Step 2: 全バッチ処理完了 → EPIC へサマリ + 最終報告
 
-ready-set のバッチ列を処理し切ったら:
+ready-set のバッチ列を処理し切ったら、2a → 2b → 2c の順に実行する。
+
+#### 2a. 学びの集約 → docs PR (EPIC ごとに 1 本)
+
+子が返した `learnings` を、子の PR とは別の **docs PR 1 本**にまとめる。子の PR に入れないのは、並列 PR が同じ CLAUDE.md を触ると conflict するため (D11 / D28)。docs だけの PR は原則作らない (D5) が、EPIC 単位で 1 本に限って許容する。
+
+1. **集約**: 1c で積んだ候補を、同じ行き先かつ同じ趣旨のもので dedupe する。最新の `<base>` (1d で pull 済み) の CLAUDE.md / ADR に既に書かれている内容は除く。0 件なら 2a を skip し「学びの昇格: 候補なし」と報告する
+2. **docs ブランチの用意**: ブランチ名は `docs/epic-<EPIC番号>-learnings`。`gh pr list --head docs/epic-<EPIC番号>-learnings --state open --json number,url` で既存の OPEN PR を確認し:
+   - **あれば** (再実行時): そのブランチを checkout して追加コミットする (EPIC ごとに 1 本を保つ。新しい PR を作らない)
+   - **無ければ**: `git fetch origin <base>` → `git checkout -b docs/epic-<EPIC番号>-learnings origin/<base>`
+   - main checkout 直列モードでも同じ (親 cwd で作業し、最後に `<base>` へ戻る)
+3. **提示と承認**: CLAUDE.md 分は Skill ツールで `claude-md-management:revise-claude-md` を起動し、集約した候補を材料に差分の提示 → ユーザー承認 → 適用まで同 skill のフローに従う (利用不可なら同じ形を自分で行う)。ADR 分は implement-issue Step 5.5 の ADR 規則 (置き場所・既存形式に倣う) で本文案を作り (「ADR 無し」のリポジトリでは ADR を作らず、2c の EPIC サマリコメントに決定として載せる)、CLAUDE.md 分と**まとめて**提示する。承認された分だけ書く。全件却下ならブランチを消して (`git checkout <base>` → `git branch -D docs/epic-<EPIC番号>-learnings`。既存 PR のブランチなら消さない) 2b へ進む
+4. **コミット → PR**: 承認された変更を `docs:` コミットにまとめて push し、PR が無ければ作成する。本文は日本語で、出所 (どの子 issue / PR の学びか) を列挙し、**`Refs #<EPIC番号>` を使う (`Closes` にしない — EPIC を閉じてしまうため)**:
+   ```bash
+   gh pr create --base <base> --head docs/epic-<EPIC番号>-learnings \
+     --title "docs: EPIC #<EPIC番号> の学びを CLAUDE.md / ADR に反映" --body "..."
+   ```
+   - 解決済みローカルゲートを変更ファイルから再解決して実行する (markdown lint 等)。docs-only なので Step 5 相当のコードレビューは行わない
+   - 子の PR が CLAUDE.md を正当に変更している場合は conflict し得る。その場合は PR 本文に「#<子PR> と CLAUDE.md が重なる。merge 順で解決」と書く
+5. `git checkout <base>` で親 cwd を戻し、`git status` で clean を確認する
+
+#### 2b. CLAUDE.md の品質監査 (レポートのみ・編集しない)
+
+1 件以上の子を処理した実行でだけ、最後に 1 回 `claude-md-management:claude-md-improver` で CLAUDE.md 全体の品質を監査する。issue ごとには回さない (リポジトリ全体の監査は Issue スコープを超える)。
+
+- 起動は `Agent(subagent_type: "general-purpose")` で、prompt に「Skill ツールで `claude-md-management:claude-md-improver` を起動し、**Phase 3 の品質レポート (ファイルごとのスコアと主な問題) までで止めて返せ。ファイルは一切編集しない**」+ リポジトリの絶対パスを埋め込む (親のコンテキストを監査の作業ログで汚さないため)
+- skill が無い環境では skip し「CLAUDE.md 監査: 利用不可」と報告する
+- いずれかの CLAUDE.md が **C (70 未満) 以下**なら、最終報告で「create-issue で CLAUDE.md 改善の chore issue を起票するか」をユーザーに提案する。**自分では起票も編集もしない**
+
+#### 2c. EPIC サマリコメント + 最終報告
 
 1. EPIC issue にサマリコメントを投稿:
    ```bash
@@ -317,6 +351,7 @@ ready-set のバッチ列を処理し切ったら:
    - バッチ構成 (parallel ≥ 2 のとき): 並列化したペアと根拠 / 直列化した理由
    - 依存 merge 待ちで今回未処理の子: #<X> (depends on #<Y>)
    - 想定外メモ: <子から集めた想定外を集約>
+   - 学びの昇格 docs PR: #<D> <URL> (CLAUDE.md N 件 / ADR N 件) または「なし」
    - 次のアクション: 各 PR をレビュー後に手動 merge → Sub-issue が自動 close → EPIC 進捗バーが進む (merge 待ちの子があれば merge 後に /run-epic を再実行)
    EOF
    )"
@@ -330,6 +365,8 @@ ready-set のバッチ列を処理し切ったら:
    - **merge についての案内**: 「各 PR をレビュー後に手動で merge してください。merge すると `Closes #<N>` で Sub-issue が close され、EPIC の進捗バーが自動で進みます」
    - trustCI の扱い (true なら各 PR の checks 状態、false なら「CI 不参照」)
    - 想定外があれば、ユーザーが次に判断すべき点が分かるように
+   - 学びの昇格 (2a): 候補数・承認数・docs PR URL (または「候補なし」「全件却下」)
+   - CLAUDE.md 監査 (2b): ファイルごとのスコア。C 以下があれば chore issue 起票の提案
 
 ## 厳守事項
 
@@ -342,6 +379,7 @@ ready-set のバッチ列を処理し切ったら:
 - **保護ブランチ直 push 禁止**: 各子は feature ブランチで PR 経由
 - **再起動可能性**: スキル途中で停止しても、再実行すれば未処理の Sub-issue から再開する設計 (idempotent)。作業リストは「OPEN な Sub-issue のうち、**verified-ready** な OPEN PR をまだ持たないもの」(Step 0 の再分類参照)。トリアージ・バッチ分割は**毎回ゼロから再計算**し、wave 状態の永続ファイルは作らない (issue と PR が正)
 - **子は slash command を呼ばない**: implement-issue のアルゴリズムを子自身のコンテキストで実行 (二重 spawn 回避)
+- **子は CLAUDE.md / ADR を編集しない**: 学びは `learnings` で返させ、親が Step 2a で EPIC ごとに 1 本の docs PR にまとめる (D28)。docs PR の作成・更新は承認された分だけ
 
 ## 既知の Gotcha
 

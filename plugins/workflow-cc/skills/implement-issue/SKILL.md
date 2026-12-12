@@ -1,6 +1,6 @@
 ---
 name: implement-issue
-description: GitHub Issue を内部ループで end-to-end 実装するスキル (リポジトリ非依存)。ブランチ作成 → 実装 → ローカル検証 → コード整理 (/simplify) → セキュリティレビュー (/security-review) → コミット → push → PR 作成 → コードレビュー → 修正までを「現在の状態を読み直し、次の1歩を進める」を最大10回繰り返して完了させる。「Issue 実装して」「#123 を実装」「implement issue」「イシューを実装」などのリクエスト時に使用。引数は Issue 番号 + 任意の review= / review-model= / grok-model= 指定 (例 `42 review=codex,grok review-model=opus grok-model=grok-4.7`)。
+description: GitHub Issue を内部ループで end-to-end 実装するスキル (リポジトリ非依存)。ブランチ作成 → 実装 → ローカル検証 → コード整理 (/simplify) → セキュリティレビュー (/security-review) → コミット → push → PR 作成 → コードレビュー → 修正 → 学びの昇格 (CLAUDE.md / ADR を同じ PR に同梱) までを「現在の状態を読み直し、次の1歩を進める」を最大10回繰り返して完了させる。「Issue 実装して」「#123 を実装」「implement issue」「イシューを実装」などのリクエスト時に使用。引数は Issue 番号 + 任意の review= / review-model= / grok-model= 指定 (例 `42 review=codex,grok review-model=opus grok-model=grok-4.7`)。
 ---
 
 # Issue Implementation Skill (汎用)
@@ -39,6 +39,7 @@ GitHub Issue の実装を、ブランチ作成から PR 作成・レビュー対
   "gates": ["npm run type-check"],
   "reviewers": ["project"],
   "dodFiles": [".claude/dod/common.md"],
+  "adrDir": "docs/adr",
   "scopes": [
     { "paths": ["apps/web"], "gates": ["npm run lint -w web"], "reviewers": ["project", "grok"] },
     { "paths": ["backend"], "gates": ["make -C backend test"], "dodFiles": [".claude/dod/backend.md"] }
@@ -48,7 +49,7 @@ GitHub Issue の実装を、ブランチ作成から PR 作成・レビュー対
 
 | キー | ルート直下 (repo-wide) | `scopes[]` 要素内 |
 |---|---|---|
-| `baseBranch` / `trustCI` | 可 | **禁止** — 記載があれば設定エラーとして実行せず停止・報告する |
+| `baseBranch` / `trustCI` / `adrDir` | 可 | **禁止** — 記載があれば設定エラーとして実行せず停止・報告する |
 | `gates` / `reviewers` / `dodFiles` | 可 (グローバル既定) | 可 (マッチ時にグローバルへ**追加** union) |
 | `paths` | — | **必須**・非空のパス配列 (リポジトリ相対 POSIX) |
 
@@ -62,6 +63,7 @@ GitHub Issue の実装を、ブランチ作成から PR 作成・レビュー対
 |---|---|---|
 | repo slug | — | `gh repo view --json nameWithOwner -q .nameWithOwner` (失敗時は `git remote get-url origin` から導出) |
 | ベースブランチ | `baseBranch` | `gh repo view --json defaultBranchRef -q .defaultBranchRef.name` |
+| ADR の置き場所 | `adrDir` (リポジトリ相対 POSIX。正規化・不正値の扱いは prefix マッチ規則と同じ) | 既存ディレクトリを `docs/adr` → `docs/decisions` → `doc/adr` → `adr` の順に探し、最初に存在したもの。どれも無ければ「ADR 無し」(Step 5.5 は ADR を作らず issue コメントに回す。ディレクトリを勝手に新設しない) |
 | CI の扱い | `trustCI` (既定 `true`) | `true`: PR 作成後に `gh pr checks` を確認し、失敗があれば修正対象として Step 3 に戻す。`false`: `gh pr checks` は一切見ない (CI がメンテされていないリポジトリ向け) |
 | グローバル既定の gates / reviewers / dodFiles | `gates` / `reviewers` / `dodFiles` | (② と補足を参照。reviewers の最終既定は `["project", "adversarial", "grok"]`) |
 
@@ -167,6 +169,7 @@ Step 5 の `grok` レビュアーに使わせる Grok のモデルを決める�
 - [ ] 最初の PR 作成前に `/security-review` を実行済みで、**HIGH / MEDIUM の未対応指摘が 0 件** (利用不可 / docs-only で skip した場合はその旨を最終報告に明記)
 - [ ] `trustCI` が true の場合: `gh pr checks` に失敗が無い
 - [ ] Step 5 のレビューを最新 HEAD に対して実行済みで (初回ラウンドはフル実行、2 回目以降は差分照合モードで可)、**(a) project レビューの must-fix (信頼度 ≥80) の未対応指摘が 0 件、(b) security HIGH / MEDIUM の未対応指摘が 0 件、(c) 外部レビュアー (codex / grok) / adversarial レビューの指摘のうち採用した分の未対応が 0 件** (advisory (60-79) は無視可、ただし最終報告に件数を残す。純 docs / コメントのみの PR は scope 外で skip 可、その場合は最終報告に "skipped: docs only" と記載)
+- [ ] Step 5.5 (学びの昇格) を実施済み (昇格なし・承認されず・run-epic 経由で候補を返すだけ、のいずれでも可。結果を最終報告に記載)
 - [ ] Step 6 の項目を満たす最終報告を準備済み (PR URL 含む)
 
 ## アルゴリズム (内部ループ)
@@ -208,6 +211,11 @@ pr_url: https://github.com/<owner>/<repo>/pull/<番号>
 summary:
   - 実装内容の要約 (3〜5 行)
 attempts: <使用した試行回数>
+learnings:            # Step 5.5 の昇格候補 (run-epic 経由のときだけ。無ければ空配列 [])
+  - target: claude-md | adr
+    path: <追記先の CLAUDE.md の相対パス / ADR ディレクトリ>
+    content: <追記案。CLAUDE.md は 1 行 1 概念、ADR は本文案 (Context / Decision / Consequences)>
+    reason: <どの失敗・ハマり・決定から来たか 1 行>
 ```
 
 失敗時 (max_attempts 到達 or 致命的エラー):
@@ -248,6 +256,7 @@ gh pr list --head "$(git rev-parse --abbrev-ref HEAD)" --json number,url,state,h
 - `trustCI` が true で `gh pr checks` に失敗があるなら → Step 3 (修正)
 - PR があり ローカルゲート通過済みだがレビュー未実施なら → Step 5 (レビュー)
 - PR があり レビュー指摘あり (`must-fix ≥80` / `security HIGH/MEDIUM` / 採用済み外部指摘) なら → Step 3 (修正)
+- レビュー収束済み (未対応 0 件) で Step 5.5 が未実施なら → Step 5.5 (学びの昇格)。実施済みかどうかは本セッション内で記録しておき、再試行で二重に提案しない
 - すべて満たすなら → success を return
 
 ### Step 1: ブランチ準備 (初回のみ)
@@ -443,7 +452,31 @@ grok は **LLM の転送役 (`grok-cc:grok-rescue` agent) を通さず**、grok-
 - 外部レビュアー (codex / grok) と adversarial の指摘は、**1 件ずつトリアージ**して (grok の `confidence` は 0〜1 の参考値で、project の閾値とは対応しない)「採用 (must-fix 扱い → Step 3 で対応) / 却下 (理由必須)」に振り分ける。adversarial の指摘は**再現シナリオの具体性**で判定する (シナリオが実際に成立するかをコードで確認してから採否を決める)
 - レビュー結果 (却下した指摘とその理由を含む) を **PR コメントとして投稿** (`gh pr comment <PR> --body "..."`) — 人間が後から採否判定を検証できるように。PR が未作成の場合 (push 拒否等) は同内容を最終報告に記載する
 - 純 docs / コメントのみの PR (例: `*.md` のみの変更) は **scope 外で skip 可**、最終報告に「review skipped: docs only」と明記
-- **must-fix + security HIGH/MEDIUM + 採用済み外部指摘 が全て 0 件 (skip 含む) を確認できたら、即座に Step 6 へ進む。ここで親へ return しない**
+- **must-fix + security HIGH/MEDIUM + 採用済み外部指摘 が全て 0 件 (skip 含む) を確認できたら、即座に Step 5.5 へ進む。ここで親へ return しない**
+
+### Step 5.5: 学びの昇格 (CLAUDE.md / ADR — レビュー収束後に 1 回)
+
+Step 5 で未対応 0 件を確認したら、Step 6 の前に **1 回だけ**実行する。PROGRESS.md (使い捨て) と本 Issue の経緯から、**次のセッションでも効く学び**だけを恒久的な置き場所へ昇格させる (D2 / D5 / D28)。昇格は**実装 PR に同梱**するのが原則で、docs だけの PR は作らない。
+
+1. **材料**: リポジトリルートの PROGRESS.md (存在すれば。ログの「失敗」「ハマり」「plan との乖離」) + 本 Issue の試行の経緯 (ゲート失敗の原因・採否したレビュー指摘・想定外)
+2. **振り分け** (どれにも当たらなければ「昇格なし」として Step 6 へ):
+
+   | 種類 | 例 | 行き先 |
+   |---|---|---|
+   | リポジトリ規約・Gotcha・コマンド (今後の作業全般に効く) | 「単体テストは `make test-unit`。`make test` は DB が要る」 | CLAUDE.md |
+   | 構造上の決定 (選んだ設計・理由・却下した代替案) | 「キャッシュは X でなく Y。理由は〜」 | ADR (「リポジトリ設定の解決」の ADR の置き場所。「ADR 無し」なら issue コメントへ回す) |
+   | この Issue だけの経緯 | 「仕様の曖昧な点を〜と解釈した」 | issue コメント (`gh issue comment <N>`) |
+
+   - **昇格しないもの**: 1 回限りの修正・コードを読めば分かること・git log / issue / PR に既にあること (D12 と同じ基準)。既に CLAUDE.md / ADR に書かれている内容も除く
+   - CLAUDE.md の追記先は、変更したファイルに最も近い CLAUDE.md (モノレポのサブディレクトリ CLAUDE.md を含む)。無ければルートの CLAUDE.md
+3. **直接起動の場合** — 編集して本ブランチに同梱する:
+   - CLAUDE.md 分: Skill ツールで `claude-md-management:revise-claude-md` を起動する (差分の提示 → ユーザー承認 → 適用まで同 skill のフローに従う。材料は 1 の内容)。利用不可なら同じ形 (1 行 1 概念の追記案を diff で提示 → 承認された分だけ適用) を自分で行い、最終報告に「revise-claude-md 利用不可」と明記する
+   - ADR 分: ADR ディレクトリ内の既存 ADR の番号付け・ファイル名・見出し形式に倣って本文案を作る (既存が無ければ `NNNN-<kebab>.md` で Context / Decision / Consequences の最小形)。CLAUDE.md 分と**まとめて**提示し、承認された分だけ書く
+   - 承認された変更を `docs:` コミット 1 つにまとめて本ブランチに積み、push する。**ベースブランチには直接コミットしない**
+   - 昇格コミットは docs-only なので **Step 5 のレビューラウンドを再起動しない** (差分照合の対象外)。ただし解決済みローカルゲートは再実行し (markdown lint 等があり得る)、`trustCI` が true なら `gh pr checks` も確認する。失敗したら昇格コミットを直す (実装コードには触れない)
+   - ユーザーが全部却下したら何もしない (「昇格: 提案 N 件・承認 0 件」と報告)
+4. **run-epic 経由の場合** — **CLAUDE.md / ADR は編集しない**。候補を戻り値の `learnings` に載せて返すだけにする (並列 PR がそれぞれ同じ CLAUDE.md を触ると merge conflict の温床になるため。D11 と同じ理屈)。親が EPIC 単位で集約し、docs PR 1 本にまとめる。issue コメント分は子が自分で投稿してよい (conflict しない)
+5. ⚠️ revise-claude-md が承認待ちで止まった場合は、承認結果を受けてから 3 のコミットに進む。承認を待たずに Step 6 の最終報告を出さない
 
 ### Step 6: 完了報告 (success を return する直前)
 
@@ -465,9 +498,8 @@ grok は **LLM の転送役 (`grok-cc:grok-rescue` agent) を通さず**、grok-
 - **レビュー系のモデル・effort の解決値と実際の適用状況**。例: `review: opus / effort high (既定・workflow-cc:reviewer) — simplify / project に適用。fable / effort high (既定・workflow-cc:critical-reviewer) — security-review / adversarial に適用。grok は対象外 (外部エンジン)`。既定が利用不可で opus や継承に落ちた場合・effort 未適用の経路 (general-purpose / code-simplifier) や Skill 経路に落ちたロールがある場合は必ずここに書く
 - **grok のモデル**。例: `grok: grok-4.7-build-fast (既定)`。既定が使えず CLI 既定で再依頼した場合・明示値で利用不可になった場合は必ずここに書く
 - 却下した指摘の理由 (簡潔に列挙)
+- **学びの昇格 (Step 5.5) の結果**。例: `昇格: CLAUDE.md 2 件 (承認 2)・ADR 1 件 (承認 1)・issue コメント 1 件 / コミット abc1234`、`昇格なし`、`run-epic 経由: learnings 候補 2 件を親へ返却`。ADR 無しで issue コメントに回した場合・revise-claude-md 利用不可の場合はその旨
 - 試行回数 (attempts)
-
-直接起動の場合のみ、最終応答後に `/claude-md-management:revise-claude-md` が利用可能ならセッションの学びを CLAUDE.md に蓄積する (コミットはリポジトリの流儀に従う)。run-epic 経由の場合は親側で集約するため子はスキップ。
 
 ## 厳守事項
 

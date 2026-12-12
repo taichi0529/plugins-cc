@@ -28,7 +28,8 @@ flowchart TD
     S36 -- "0 件 (LOW は判断・却下理由を報告)" --> S4["Step 4: commit → push → PR 作成"]
     S4 --> S5["Step 5: コードレビュー (PR 後)<br/>project / adversarial / codex / grok を同一ターンで並列実行"]
     S5 -- "must-fix / security / 採用した外部指摘あり<br/>(trustCI=true なら gh pr checks 失敗も)" --> S3
-    S5 -- "未対応 0 件" --> S6["Step 6: 完了報告<br/>(PR URL / ゲート / simplify / security-review / レビュー採否)"]
+    S5 -- "未対応 0 件" --> S55["Step 5.5: 学びの昇格<br/>CLAUDE.md / ADR を承認後に同じ PR へ docs コミット<br/>(run-epic 経由は候補を返すだけ)"]
+    S55 --> S6["Step 6: 完了報告<br/>(PR URL / ゲート / simplify / security-review / レビュー採否 / 昇格)"]
 ```
 
 - **Step 3.5 / 3.6 は最初の PR 作成前だけ** (PR 後の修正ループでは再実行しない — レビュー対応 diff を最小に保つ。ただしセキュリティに敏感な変更を加えた場合は 3.6 のみ再実行)。docs-only の変更や skill 不在時は skip して最終報告に明記 (fail-open)
@@ -39,6 +40,7 @@ flowchart TD
 - **レビュー系のモデル分離 (v0.11.0)**: `review-model=<名>` で Step 3.5 / 3.6 / 5 の実行体のモデルを指定でき、**省略時の既定は `opus`**。実装本体 (Step 3) のモデルは変わらないので「実装は sonnet・検証は opus」という組み合わせが既定形になる。モデルを渡すため実行体は Agent 呼び出しに寄せてある (simplify → `code-simplifier:code-simplifier`、security-review / project → `general-purpose` subagent の中で Skill 起動、adversarial → もともと `general-purpose`)。bundled skill は引数でモデルを取らないため、Skill を直接叩く経路に落ちたロールは「model 未適用」として最終報告に出る。外部レビュアー (codex / grok) は外部 CLI 側のエンジンが動くので対象外。`review-model=inherit` で従来どおりの継承に戻せる (v0.13.0 で実行体は `workflow-cc:reviewer` に変わり、effort high が既定になった)。明示した値が使えなければ停止 (黙って別モデルに落とさない)、既定 `opus` が使えないだけなら継承で続行 (fail-open)
 - **grok レビュアーを companion 直接起動に (v0.16.0)**: grok レビュアーは LLM の転送役 (grok-rescue agent) を通さず、grok-cc の companion の `adversarial-review` を Bash (background) で直接起動する。転送役が `--model` を落とす・Grok を起動せず自分で答える・指示を Grok に混入させて CLI を入れ子起動する、が実測で起きたため。background 起動なので 600 秒の上限も無い。結果は JSON (`verdict` / `findings`) で受け取る
 - **差分照合ラウンドに Grok の元の根拠を埋め込む (v0.16.1)**: grok は毎ラウンド新規セッションで前回の記憶が無い。差分照合ラウンドのフォーカス文には、採用した指摘ごとに Grok 自身の出力 (`severity` / `title` / `file`:行 / `body` / `recommendation`) を**原文のまま**埋め込み、直後に行った修正を添える。要約した指摘文だけを渡すと「なぜ問題だと判断したか」が落ちて解消判定が甘くなるため。セッションの resume は採らない (履歴の再入力でトークンが増え、前回の指摘への同調を招く)
+- **学びの昇格 (v0.18.0)**: レビュー収束後の Step 5.5 で、PROGRESS.md と試行の経緯から次のセッションでも効く学びだけを振り分ける — 規約・Gotcha は CLAUDE.md (`claude-md-management:revise-claude-md` の承認フロー)、構造上の決定は ADR、その issue だけの経緯は issue コメント。承認された分は `docs:` コミットで**実装 PR に同梱**する (docs-only PR を増やさない)。ADR の置き場所は `workflow-cc.json` の `adrDir` → 既存の `docs/adr` 等。どれも無ければ ADR は作らない。run-epic 経由の子は編集せず候補を返し、親が EPIC ごとに 1 本の docs PR にまとめる (並列 PR 同士の CLAUDE.md conflict を避けるため)
 - **security-review / adversarial の既定を fable に (v0.17.0)**: レビュー系 4 ロールのうち、脆弱性を探す security-review と破壊シナリオを探す adversarial だけ既定を **fable / effort high** にした。agent 定義 `workflow-cc:critical-reviewer` (fable / high) を追加し、この 2 ロールは既定でそちらを使う。simplify / project は `workflow-cc:reviewer` (opus / high) のまま。`review-model=<名>` を明示した場合は従来どおり 4 ロールとも指定モデルになり、`review-model=inherit` は 4 ロールとも継承。fable が使えない環境では opus / high に、それも使えなければ継承に落として続行する (fail-open・最終報告に明記)
 - **grok レビュアーのモデル指定 (v0.14.0)**: `grok-model=<名>` で grok レビュアーに使わせる Grok のモデルを選べる。**既定は `grok-4.7-build-fast`** (同じレビューで Grok CLI 既定の grok-4.7 より 3 割ほど速く、指摘の拾い方はほぼ同等。grok-rescue には 600 秒の上限があるため速度を優先)。`grok-model=default` で Grok CLI の既定モデルに戻せる。`review-model` (Claude 側) とは独立
 - **実装 / レビューの effort 分離 (v0.13.0)**: plugin に agent 定義を 2 つ同梱した — `workflow-cc:implementer` (opus / effort medium) と `workflow-cc:reviewer` (opus / effort high)。run-epic の子は implementer、implement-issue のレビュー系 (simplify / security-review / project / adversarial) は reviewer で起動するので、「実装は opus medium・レビューは opus high」が既定形になる (v0.17.0 で security-review / adversarial の既定は fable high に変わった)。effort は Agent 呼び出しで上書きできず agent 定義の frontmatter でしか決まらないため、変えたいときは `agents/*.md` を編集する。`/implement-issue` を直接起動した場合の実装はセッションのモデル・effort のまま (`/model opus` + `/effort medium` で合わせる)
@@ -60,7 +62,9 @@ flowchart TD
     V --> D1["1c: 記録 + 1d: base 更新 + PROGRESS 集約"]
     D1 --> E{"次バッチある?<br/>(失敗があれば打ち切り)"}
     E -- あり --> L
-    E -- 無し --> F["EPIC サマリコメント + 最終報告<br/>(バッチ構成・merge 待ちの子・merge 案内)"]
+    E -- 無し --> G["2a: 子の learnings を集約<br/>承認分を EPIC ごとに 1 本の docs PR へ"]
+    G --> H["2b: claude-md-improver で監査<br/>(レポートのみ・編集しない)"]
+    H --> F["2c: EPIC サマリコメント + 最終報告<br/>(バッチ構成・merge 待ちの子・docs PR・merge 案内)"]
 ```
 
 ## opt-in の仕組み (D10)
